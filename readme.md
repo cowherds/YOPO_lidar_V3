@@ -173,3 +173,29 @@ ros2 launch yopo_bringup full_yopo_ros2.launch.py \
 ## 14. Migration note
 
 Old commands (`rosrun`, `catkin_make`, `--trial/--epoch`, `--sensor_mode depth`, `/depth_image`) are intentionally unsupported; use the ROS2 + LiDAR flow above.
+
+## 15. Planner method branches
+
+`yopo_bringup` now supports planner-level branching:
+
+- `planner_method:=yopo` (default, existing YOPO method)
+- `planner_method:=super_compat` (SUPER-style compatible branch inside this repo)
+
+Run SUPER-compatible branch:
+
+```bash
+source /opt/ros/humble/setup.bash
+source Controller/src/install_ros2/setup.bash
+source Simulator/src/install_ros2/setup.bash
+ros2 launch yopo_bringup system.launch.py planner_method:=super_compat \
+  lidar_topic:=/lidar_points odom_topic:=/sim/odom ctrl_topic:=/so3_control/pos_cmd \
+  world_frame_cloud:=false
+```
+
+Smoke test script:
+
+```bash
+bash Controller/src/utils/yopo_bringup/scripts/test_super_compat.sh
+```
+
+See `SUPER_COMPAT.md` for adaptation details.
