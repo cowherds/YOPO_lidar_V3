@@ -44,11 +44,17 @@ private:
 
     des_pos_ = Eigen::Vector3d(msg->position.x, msg->position.y, msg->position.z);
     des_vel_ = Eigen::Vector3d(msg->velocity.x, msg->velocity.y, msg->velocity.z);
-    Eigen::Vector3d des_acc(msg->acceleration.x, msg->acceleration.y, msg->acceleration.z);
-    double des_yaw = msg->yaw;
+    des_acc_ = Eigen::Vector3d(msg->acceleration.x, msg->acceleration.y, msg->acceleration.z);
+    des_yaw_ = msg->yaw;
+    des_yaw_dot_ = msg->yaw_dot;
 
-    Eigen::Vector3d att_acc = des_acc;
-    publishSO3FromAcc(att_acc, des_yaw);
+    Eigen::Vector3d att_acc;
+    if (msg->trajectory_flag == quadrotor_msgs::msg::PositionCommand::TRAJECTORY_STATUS_READY) {
+      att_acc = des_acc_;
+      publishSO3FromAcc(att_acc, des_yaw_);
+    } else {
+      att_acc = publishHoverSO3Command(des_pos_, des_vel_, des_acc_, des_yaw_, des_yaw_dot_);
+    }
     last_des_acc_ = att_acc;
   }
 

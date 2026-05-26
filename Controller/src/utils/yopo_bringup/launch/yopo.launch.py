@@ -4,7 +4,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, ExecuteProcess
 from launch.substitutions import LaunchConfiguration
 
-_DEFAULT_YOPO = str(Path(__file__).resolve().parents[5] / "YOPO")
+_DEFAULT_YOPO = str(Path(__file__).resolve().parents[5] / "policy" / "YOPO")
 
 
 def generate_launch_description():
@@ -14,7 +14,7 @@ def generate_launch_description():
     yopo_root_arg = DeclareLaunchArgument(
         "yopo_root",
         default_value=_DEFAULT_YOPO,
-        description="Absolute path to the YOPO/ folder.",
+        description="Absolute path to the policy/YOPO/ folder.",
     )
     weight_arg = DeclareLaunchArgument(
         "weight",
@@ -30,7 +30,7 @@ def generate_launch_description():
                 "cd ",
                 yopo_root,
                 " && source /opt/ros/${ROS_DISTRO:-humble}/setup.bash",
-                " && conda run -n yopo bash scripts/run_yopo_ros2.sh ",
+                " && conda run -n yopo bash script/run_yopo_ros2.sh ",
                 " --weight=",
                 weight,
             ],

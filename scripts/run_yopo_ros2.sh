@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 CTRL_UTILS_DIR="${ROOT_DIR}/Controller/src/utils"
 CTRL_WS_DIR="${ROOT_DIR}/Controller/src"
-YOPO_DIR="${ROOT_DIR}/YOPO"
+YOPO_DIR="${ROOT_DIR}/policy/YOPO"
 
 if [[ -z "${ROS_DISTRO:-}" ]]; then
   echo "ROS_DISTRO is not set. Please source your ROS2 installation first."
@@ -32,4 +32,4 @@ else
 fi
 
 cd "${YOPO_DIR}"
-python test_yopo_ros.py --ros_version ros2 "$@"
+python script/test_yopo_ros.py --ros_version ros2 "$@"

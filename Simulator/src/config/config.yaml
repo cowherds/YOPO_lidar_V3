@@ -29,7 +29,7 @@ obstacle_number: 100
 road_width: 3
 add_wall_x: 1
 add_wall_y: 1
-tree_file: "src/pointcloud/tree.ply"
+tree_file: "envs/pointcloud/tree.ply"
 tree_dist: 4
 room_number: 4
 max_windows: 2

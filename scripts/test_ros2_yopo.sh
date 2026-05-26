@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 CTRL_UTILS_DIR="${ROOT_DIR}/Controller/src/utils"
-YOPO_DIR="${ROOT_DIR}/YOPO"
+YOPO_DIR="${ROOT_DIR}/policy/YOPO"
 
 if [[ -z "${ROS_DISTRO:-}" ]]; then
   echo "ROS_DISTRO is not set. Please source your ROS2 installation first."
@@ -50,7 +50,7 @@ PositionCommand = compat.import_position_command(version)
 print("Loaded ROS bridge successfully.")
 print("PositionCommand type:", PositionCommand.__module__ + "." + PositionCommand.__name__)
 print("Use runtime command:")
-print("  conda activate yopo && python test_yopo_ros.py --ros_version ros2 --weight saved/YOPO_1/epoch50.pth")
+print("  conda activate yopo && python script/test_yopo_ros.py --ros_version ros2 --weight saved/YOPO_1/epoch50.pth")
 PY
 
 echo "ROS2 compatibility smoke test completed."

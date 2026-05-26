@@ -1,76 +1,89 @@
 # SUPER Compatibility in YOPO_lidar_V3
 
-This repository now supports two planner branches:
+Python port of **SUPER/super_planner** + **SUPER/mission_planner** for this repo's ROS2 + LiDAR stack.
 
-- `yopo` (existing neural policy planner, unchanged)
-- `super_compat` (new classical planner branch inspired by SUPER)
+## Architecture mapping
 
-The new branch is implemented **inside `YOPO_lidar_V3`** and does not depend on runtime imports from `SUPER/`.
+| SUPER (C++) | policy/super (Python) | Status |
+|-------------|-------------------------|--------|
+| `rog_map` rolling occupancy | `super_map.py` | Ported (2D slice @ cruise height) |
+| `path_search/Astar` | `super_astar.py` | Ported (2D grid) |
+| `SuperPlanner::PlanFromRest` | `super_planner_core.plan_from_rest` | Ported |
+| `SuperPlanner::ReplanOnce` | `super_planner_core.replan_once` | Ported (lite) |
+| `CorridorGenerator` + MINCO opt | — | Not ported (use path tracking) |
+| `BackupTrajOpt` | EMER_STOP + hover | Lite fallback |
+| `fsm/Fsm` | `super_fsm.py` + node integration | Ported |
+| `mission_planner/WaypointPlanner` | `super_mission.py` | Ported |
+| ROS command output | `super_compat_planner.py` | Uses `/so3_control/pos_cmd` |
 
-## 1) SUPER method decomposition (from this workspace copy)
+## Module layout
 
-SUPER's planning stack is built around:
+```text
+policy/super/
+  super_compat_planner.py   # ROS2 node entry
+  super_planner_core.py     # PlanFromRest / ReplanOnce
+  super_map.py              # Rolling occupancy map
+  super_astar.py            # Grid A*
+  super_path_utils.py       # smooth / lookahead / path delta
+  super_fsm.py              # INIT → WAIT_GOAL → GENERATE_TRAJ → FOLLOW_TRAJ → EMER_STOP
+  super_mission.py          # Waypoint mission sequencer
+  data/waypoints_example.txt
+  script/run_super_ros2.sh
+  script/test_super.py
+```
 
-1. **State machine (FSM)**: lifecycle and replan timing.
-2. **Map representation**: occupancy / inflated occupancy with robot-centric update.
-3. **Frontend path search**: A* search from current state to goal.
-4. **Safety corridor generation**: corridor around candidate path.
-5. **Trajectory optimization**:
-   - EXP trajectory (main trajectory)
-   - Backup trajectory (safety fallback / emergency-able)
-6. **Command publishing**: converted to controller commands.
+## Quick start (full stack)
 
-## 2) What was ported as `super_compat`
+```bash
+source /opt/ros/humble/setup.bash
+source Controller/src/install_ros2/setup.bash
+source Simulator/src/install_ros2/setup.bash
+ros2 launch yopo_bringup system.launch.py planner_method:=super_compat
+```
 
-File: `Controller/src/utils/yopo_bringup/scripts/super_compat_planner.py`
+Send goals in RViz (`/move_base_simple/goal`, frame `world`).
 
-Implemented SUPER-style ideas in a lightweight ROS2 node:
+## Mission mode (SUPER mission_planner)
 
-- LiDAR occupancy accumulation with decay (rolling local map).
-- Inflated obstacle field for conservative collision avoidance.
-- Receding-horizon A* replanning (local 2D slice at flight height).
-- Look-ahead tracking over planned path.
-- Safety fallback: if planner/path unavailable, publish hover command.
-- Native publish to `/so3_control/pos_cmd` (`quadrotor_msgs/PositionCommand`).
-
-This keeps the original controller and simulator stack untouched.
-
-## 3) Branch switching design
-
-File: `Controller/src/utils/yopo_bringup/launch/system.launch.py`
-
-New argument:
-
-- `planner_method:=yopo|super_compat`
-
-Behavior:
-
-- `yopo`: original YOPO process (unchanged)
-- `super_compat`: new planner node only
-
-Quick start for SUPER-compatible branch:
+Load waypoint file (`x y z switch_dis` per line):
 
 ```bash
 ros2 launch yopo_bringup system.launch.py planner_method:=super_compat \
-  lidar_topic:=/lidar_points odom_topic:=/sim/odom ctrl_topic:=/so3_control/pos_cmd \
-  world_frame_cloud:=false
+  --ros-args -p mission_file:=waypoints_example.txt
 ```
 
-## 4) Test script
+Or via direct node:
 
-Generated smoke-test script:
+```bash
+bash policy/super/script/run_super_ros2.sh --ros-args \
+  -p mission_file:=waypoints_example.txt
+```
 
-- `Controller/src/utils/yopo_bringup/scripts/test_super_compat.sh`
+## Coordinate frames
 
-It launches `super_compat_system`, publishes a goal, and verifies:
+| Topic | Frame | Pair with |
+|-------|-------|-----------|
+| `/sim/odom` | world | always |
+| `/move_base_simple/goal` | world | always |
+| `/lidar_points` | body | `world_frame_cloud:=false` (default) |
+| `/lidar_points_world` | world | `world_frame_cloud:=true` |
+| `/super_compat/planned_path` | world | visualization |
 
-- `/sim/odom`
-- `/lidar_points_world`
-- `/so3_control/pos_cmd`
+## Key parameters
 
-## 5) Scope and compatibility notes
+| Parameter | Default | SUPER equivalent |
+|-----------|---------|------------------|
+| `planning_horizon` | 16.0 | local map / search horizon |
+| `obstacle_inflation` | 0.7 | inflated occupancy |
+| `goal_tolerance` | 0.8 | `closeToGoal` threshold |
+| `mission_file` | "" | waypoint file path |
+| `mission_switch_dis` | 3.0 | waypoint switch distance |
 
-- Existing YOPO method and files are preserved; only branch extension was added.
-- The implementation is self-contained in current repository. If `SUPER/` is deleted, `super_compat` still runs.
-- The current port focuses on robust compatibility and testability in this workspace.
-- SUPER's full corridor and nonlinear trajectory optimizer internals are not copied 1:1; the branch reproduces its key method pattern (map -> search -> safe command with fallback) in a ROS2-friendly lightweight adaptation.
+## Not ported (future work)
+
+- 3D ROG map + probabilistic fusion
+- IRIS corridor generation (`CorridorGenerator`)
+- MINCO / backup trajectory optimization
+- Yaw trajectory optimizer (`YawTrajOpt`)
+
+These require C++ libs or heavy numerical code; current port focuses on **map → A* → FSM → safe command** compatible with YOPO_lidar_V3 controller.

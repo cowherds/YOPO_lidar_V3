@@ -8,9 +8,28 @@ import time
 import torch
 import numpy as np
 import argparse
+import sys
+from pathlib import Path
 from scipy.spatial.transform import Rotation as R
 
+# Make algorithm root importable when launcher lives under script/.
+_ALGO_ROOT = Path(__file__).resolve().parents[1]
+_POLICY_ROOT = _ALGO_ROOT.parent
+for _p in (_ALGO_ROOT, _POLICY_ROOT):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
 from config.config import cfg
+from utils.flight_constraints import (
+    DEFAULT_FLIGHT_HEIGHT,
+    MAX_FLIGHT_HEIGHT,
+    MIN_FLIGHT_HEIGHT,
+    clamp_position_xyz,
+    clamp_xy,
+    cruise_height,
+    flat_z_poly_solver,
+    make_3d_goal,
+)
 from policy.yopo_network import YopoNetwork
 from policy.poly_solver import *
 from policy.state_transform import *
@@ -20,6 +39,55 @@ try:
     from torch2trt import TRTModule
 except ImportError:
     print("tensorrt not found.")
+
+
+def resolve_weight_path(weight_arg):
+    """Resolve weight path from common working directories."""
+    repo_root = _ALGO_ROOT.parents[1]
+    if not weight_arg:
+        auto_candidates = sorted((_ALGO_ROOT / "saved").glob("**/*.pth"))
+        if auto_candidates:
+            return str(auto_candidates[-1].resolve())
+        raise FileNotFoundError(
+            "Model weight not found: no --weight was provided and no .pth files were found under "
+            f"{_ALGO_ROOT / 'saved'}.\n"
+            "Put a trained checkpoint under policy/YOPO/saved/<run_name>/, or run with "
+            "--weight /absolute/path/to/model.pth"
+        )
+
+    input_path = Path(weight_arg).expanduser()
+    candidates = []
+
+    if input_path.is_absolute():
+        candidates.append(input_path)
+    else:
+        candidates.extend(
+            [
+                Path.cwd() / input_path,
+                _ALGO_ROOT / input_path,
+                repo_root / input_path,
+            ]
+        )
+        parts = input_path.parts
+        if len(parts) >= 2 and parts[0] == "policy" and parts[1] == "YOPO":
+            candidates.append(_ALGO_ROOT / Path(*parts[2:]))
+        if len(parts) >= 1 and parts[0] == "YOPO":
+            candidates.append(_ALGO_ROOT / Path(*parts[1:]))
+
+    uniq = []
+    seen = set()
+    for cand in candidates:
+        normalized = cand.resolve(strict=False)
+        key = str(normalized)
+        if key in seen:
+            continue
+        seen.add(key)
+        uniq.append(normalized)
+        if normalized.is_file():
+            return str(normalized)
+
+    searched = "\n".join(f"  - {p}" for p in uniq)
+    raise FileNotFoundError(f"Model weight not found: {weight_arg}\nSearched paths:\n{searched}")
 
 
 def str2bool(value):
@@ -51,7 +119,11 @@ class YopoNet:
         self.lidar_sensing_horizon = cfg['lidar_sensing_horizon']
         self.min_dis = cfg.get('lidar_sensing_blind', 0.1)
 
-        self.goal = np.array(self.config['goal'])
+        self.flight_height = cruise_height(
+            float(self.config.get("flight_height", DEFAULT_FLIGHT_HEIGHT))
+        )
+        self.max_speed = float(cfg.get("velocity", 10.0))
+        self.goal = self._make_2d_goal(self.config['goal'])
         self.plan_from_reference = self.config['plan_from_reference']
         self.use_trt = self.config['use_tensorrt']
         self.verbose = self.config['verbose']
@@ -130,24 +202,43 @@ class YopoNet:
             if not self.config.get(key):
                 self.config[key] = value
 
+    def _make_2d_goal(self, goal_xy):
+        goal = np.asarray(goal_xy, dtype=float)
+        if goal.shape[0] < 2:
+            raise ValueError("goal must contain at least x and y")
+        return make_3d_goal(goal[:2], self.flight_height)
+
     def callback_set_goal(self, data):
-        self.goal = np.asarray([data.pose.position.x, data.pose.position.y, 2])
+        self.goal = self._make_2d_goal([data.pose.position.x, data.pose.position.y])
         self.arrive = False
-        print(f"New Goal: ({data.pose.position.x:.1f}, {data.pose.position.y:.1f})")
+        print(f"New 2D Goal: ({data.pose.position.x:.1f}, {data.pose.position.y:.1f}), height={self.flight_height:.1f}m")
 
     def callback_odometry(self, data):
         self.odom = data
         if not self.desire_init:
-            self.desire_pos = np.array((self.odom.pose.pose.position.x, self.odom.pose.pose.position.y, self.odom.pose.pose.position.z))
-            self.desire_vel = np.array((self.odom.twist.twist.linear.x, self.odom.twist.twist.linear.y, self.odom.twist.twist.linear.z))
+            self.desire_pos = clamp_position_xyz(
+                (
+                    self.odom.pose.pose.position.x,
+                    self.odom.pose.pose.position.y,
+                    self.odom.pose.pose.position.z,
+                ),
+                flight_height=self.flight_height,
+            )
+            self.desire_vel = np.array(
+                (
+                    self.odom.twist.twist.linear.x,
+                    self.odom.twist.twist.linear.y,
+                    0.0,
+                )
+            )
             self.desire_acc = np.array((0.0, 0.0, 0.0))
             ypr = R.from_quat([self.odom.pose.pose.orientation.x, self.odom.pose.pose.orientation.y,
                                self.odom.pose.pose.orientation.z, self.odom.pose.pose.orientation.w]).as_euler('ZYX', degrees=False)
             self.last_yaw = ypr[0]
         self.odom_init = True
 
-        pos = np.array((self.odom.pose.pose.position.x, self.odom.pose.pose.position.y, self.odom.pose.pose.position.z))
-        if np.linalg.norm(pos - self.goal) < 5 and not self.arrive:
+        pos_xy = np.array((self.odom.pose.pose.position.x, self.odom.pose.pose.position.y))
+        if np.linalg.norm(pos_xy - self.goal[:2]) < 5 and not self.arrive:
             print("Arrive!")
             self.arrive = True
 
@@ -241,16 +332,34 @@ class YopoNet:
 
         action_id = np.argmin(score) if self.visualize else 0
         with self.lock:
-            start_pos = self.desire_pos if self.plan_from_reference else np.array(
-                (self.odom.pose.pose.position.x, self.odom.pose.pose.position.y, self.odom.pose.pose.position.z))
+            raw_pos = self.desire_pos if self.plan_from_reference else np.array(
+                (
+                    self.odom.pose.pose.position.x,
+                    self.odom.pose.pose.position.y,
+                    self.odom.pose.pose.position.z,
+                )
+            )
+            start_pos = clamp_position_xyz(raw_pos, flight_height=self.flight_height)
             start_vel = self.desire_vel if self.plan_from_reference else np.array(
-                (self.odom.twist.twist.linear.x, self.odom.twist.twist.linear.y, self.odom.twist.twist.linear.z))
-            self.optimal_poly_x = Poly5Solver(start_pos[0], start_vel[0], self.desire_acc[0], endstate_w[action_id, 0, 0] + start_pos[0],
-                                              endstate_w[action_id, 0, 1], endstate_w[action_id, 0, 2], self.traj_time)
-            self.optimal_poly_y = Poly5Solver(start_pos[1], start_vel[1], self.desire_acc[1], endstate_w[action_id, 1, 0] + start_pos[1],
-                                              endstate_w[action_id, 1, 1], endstate_w[action_id, 1, 2], self.traj_time)
-            self.optimal_poly_z = Poly5Solver(start_pos[2], start_vel[2], self.desire_acc[2], endstate_w[action_id, 2, 0] + start_pos[2],
-                                              endstate_w[action_id, 2, 1], endstate_w[action_id, 2, 2], self.traj_time)
+                (
+                    self.odom.twist.twist.linear.x,
+                    self.odom.twist.twist.linear.y,
+                    0.0,
+                )
+            )
+            end_x, end_y = clamp_xy(
+                endstate_w[action_id, 0, 0] + start_pos[0],
+                endstate_w[action_id, 1, 0] + start_pos[1],
+            )
+            self.optimal_poly_x = Poly5Solver(
+                start_pos[0], start_vel[0], self.desire_acc[0],
+                end_x, endstate_w[action_id, 0, 1], endstate_w[action_id, 0, 2], self.traj_time,
+            )
+            self.optimal_poly_y = Poly5Solver(
+                start_pos[1], start_vel[1], self.desire_acc[1],
+                end_y, endstate_w[action_id, 1, 1], endstate_w[action_id, 1, 2], self.traj_time,
+            )
+            self.optimal_poly_z = flat_z_poly_solver(Poly5Solver, self.flight_height, self.traj_time)
             self.ctrl_time = 0.0
         time4 = time.time()
         self.visualize_trajectory(score_pred, endstate_w)
@@ -272,18 +381,30 @@ class YopoNet:
             control_msg = self.PositionCommand()
             control_msg.header.stamp = self.ros.now()
             control_msg.trajectory_flag = control_msg.TRAJECTORY_STATUS_READY
-            control_msg.position.x = self.optimal_poly_x.get_position(self.ctrl_time)
-            control_msg.position.y = self.optimal_poly_y.get_position(self.ctrl_time)
-            control_msg.position.z = self.optimal_poly_z.get_position(self.ctrl_time)
+            px = self.optimal_poly_x.get_position(self.ctrl_time)
+            py = self.optimal_poly_y.get_position(self.ctrl_time)
+            control_msg.position.x, control_msg.position.y = clamp_xy(px, py)
+            control_msg.position.z = self.flight_height
             control_msg.velocity.x = self.optimal_poly_x.get_velocity(self.ctrl_time)
             control_msg.velocity.y = self.optimal_poly_y.get_velocity(self.ctrl_time)
-            control_msg.velocity.z = self.optimal_poly_z.get_velocity(self.ctrl_time)
+            control_msg.velocity.z = 0.0
+            speed_xy = np.linalg.norm([control_msg.velocity.x, control_msg.velocity.y])
+            if speed_xy > self.max_speed:
+                scale = self.max_speed / max(speed_xy, 1e-6)
+                control_msg.velocity.x *= scale
+                control_msg.velocity.y *= scale
             control_msg.acceleration.x = self.optimal_poly_x.get_acceleration(self.ctrl_time)
             control_msg.acceleration.y = self.optimal_poly_y.get_acceleration(self.ctrl_time)
-            control_msg.acceleration.z = self.optimal_poly_z.get_acceleration(self.ctrl_time)
-            self.desire_pos = np.array([control_msg.position.x, control_msg.position.y, control_msg.position.z])
-            self.desire_vel = np.array([control_msg.velocity.x, control_msg.velocity.y, control_msg.velocity.z])
-            self.desire_acc = np.array([control_msg.acceleration.x, control_msg.acceleration.y, control_msg.acceleration.z])
+            control_msg.acceleration.z = 0.0
+            self.desire_pos = np.array(
+                [control_msg.position.x, control_msg.position.y, self.flight_height]
+            )
+            self.desire_vel = np.array(
+                [control_msg.velocity.x, control_msg.velocity.y, 0.0]
+            )
+            self.desire_acc = np.array(
+                [control_msg.acceleration.x, control_msg.acceleration.y, 0.0]
+            )
             goal_dir = self.goal - self.desire_pos
             yaw, yaw_dot = calculate_yaw(self.desire_vel, goal_dir, self.last_yaw, self.ctrl_dt)
             self.last_yaw = yaw
@@ -410,7 +531,12 @@ class YopoNet:
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--weight', type=str, default='weight/yopo_lidar.pth', help='model weight path')
+    parser.add_argument(
+        '--weight',
+        type=str,
+        default=None,
+        help='model weight path; if omitted, auto-detects policy/YOPO/saved/**/*.pth',
+    )
     parser.add_argument('--use_tensorrt', type=str2bool, nargs='?', const=True, default=False)
     parser.add_argument('--verbose', type=str2bool, nargs='?', const=True, default=False)
     parser.add_argument('--visualize', type=str2bool, nargs='?', const=True, default=True)
@@ -427,10 +553,17 @@ if __name__ == '__main__':
         choices=['lidar', 'auto'],
         help='Deprecated (LiDAR-only build): use lidar or auto; depth mode was removed.',
     )
-    parser.add_argument('--goal', type=float, nargs=3, default=[10.0, 0.0, 2.0])
+    parser.add_argument('--goal', type=float, nargs=2, default=[10.0, 0.0], help='2D goal: x y')
+    parser.add_argument(
+        '--flight_height',
+        type=float,
+        default=DEFAULT_FLIGHT_HEIGHT,
+        help='fixed flight height, clamped to forest map range [0.5, 4.0]m',
+    )
     args = parser.parse_args()
 
     settings = vars(args)
-    weight = settings.pop('weight')
+    weight = resolve_weight_path(settings.pop('weight'))
+    print(f"Using weight: {weight}")
     settings.pop('sensor_mode', None)
     YopoNet(settings, weight)

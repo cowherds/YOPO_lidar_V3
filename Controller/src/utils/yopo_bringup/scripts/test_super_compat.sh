@@ -23,9 +23,7 @@ fi
 
 LOG_FILE="${REPO_ROOT}/super_compat_test.log"
 echo "[test] launching super_compat system..."
-ros2 launch yopo_bringup system.launch.py planner_method:=super_compat \
-  lidar_topic:=/lidar_points odom_topic:=/sim/odom ctrl_topic:=/so3_control/pos_cmd \
-  world_frame_cloud:=false >"${LOG_FILE}" 2>&1 &
+ros2 launch yopo_bringup system.launch.py planner_method:=super_compat >"${LOG_FILE}" 2>&1 &
 LAUNCH_PID=$!
 
 cleanup() {

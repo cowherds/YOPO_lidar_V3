@@ -10,7 +10,6 @@ install(
 
 install(
   PROGRAMS
-    scripts/super_compat_planner.py
     scripts/test_super_compat.sh
   DESTINATION lib/${PROJECT_NAME}
 )

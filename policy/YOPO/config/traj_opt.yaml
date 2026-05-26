@@ -1,8 +1,8 @@
 # IMPORTANT: velocity in testing (modifiable)
-velocity: 6.0
+velocity: 10.0
 
 # IMPORTANT: vel_max and acc_max in training
-vel_max_train: 6.0
+vel_max_train: 10.0
 acc_max_train: 6.0
 
 # IMPORTANT: weight of costs for unit speed (can be visualized in tensorboard)
@@ -63,5 +63,5 @@ az_std_unit: 0.3
 goal_pitch_std: 10.0
 goal_yaw_std: 20.0
 
-map_expand_min: [0, 0, 0.2]
-map_expand_max: [0, 0, 6.0]
+map_expand_min: [0, 0, 0.5]
+map_expand_max: [0, 0, 4.0]
